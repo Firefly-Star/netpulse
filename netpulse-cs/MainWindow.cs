@@ -76,7 +76,8 @@ namespace NetPulse
 
         // ---- 控件 ----
         private Ellipse _stateDot;
-        private TextBlock _stateText, _chevron, _downVal, _downUnit, _upVal, _upUnit;
+        private TextBlock _stateText, _downVal, _downUnit, _upVal, _upUnit;
+        private Path _chevron;
         private Canvas _chart;
         private TextBlock _axisTop, _axisMid, _axisZero, _rttAxis;
         private Border _speedCard;
@@ -480,7 +481,7 @@ namespace NetPulse
 
         private Grid BuildHeader()
         {
-            var g = Row(0, 92);
+            var g = Row(0, 0);
             g.Height = HeaderHeight;
             g.Margin = new Thickness(0, 0, 0, 9);
 
@@ -530,18 +531,33 @@ namespace NetPulse
             pill.Child = pillRow;
             right.Children.Add(pill);
 
-            _chevron = new TextBlock
+            // 展开箭头：画成 Path，比文字符号大一圈、也更好点
+            _chevron = new Path
             {
-                Text = "⌄",
-                FontSize = 12,
-                Foreground = Brush(C_DIM),
-                Margin = new Thickness(6, 0, 0, -2),
-                VerticalAlignment = VerticalAlignment.Center,
-                Cursor = Cursors.Hand,
-                ToolTip = "展开 / 收起（也可以双击窗口）"
+                Data = Geometry.Parse("M 1,2.5 L 6,7.5 L 11,2.5"),
+                Stroke = Brush("#93A0B1"),
+                StrokeThickness = 1.9,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             };
-            _chevron.MouseLeftButtonDown += (_, e) => { SetExpanded(!_expanded); e.Handled = true; };
-            right.Children.Add(_chevron);
+            var chevBtn = new Border
+            {
+                Width = 28,
+                Height = 24,
+                CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, -5, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = "展开 / 收起（也可以双击窗口）",
+                Child = _chevron
+            };
+            chevBtn.MouseEnter += (_, __) => chevBtn.Background = Brush("#1AFFFFFF");
+            chevBtn.MouseLeave += (_, __) => chevBtn.Background = Brushes.Transparent;
+            chevBtn.MouseLeftButtonDown += (_, e) => { SetExpanded(!_expanded); e.Handled = true; };
+            right.Children.Add(chevBtn);
 
             Put(g, 1, right);
             return g;
@@ -1326,7 +1342,7 @@ namespace NetPulse
             SetCardVisibility(_moreBody, visible);
             _moreBody.Visibility = _cardMore ? Visibility.Visible : Visibility.Collapsed;
 
-            _chevron.Text = on ? "⌃" : "⌄";
+            _chevron.Data = Geometry.Parse(on ? "M 1,7.5 L 6,2.5 L 11,7.5" : "M 1,2.5 L 6,7.5 L 11,2.5");
             if (_pills != null) _pills.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (_miniFoot != null) _miniFoot.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
 

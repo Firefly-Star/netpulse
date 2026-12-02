@@ -183,22 +183,81 @@ namespace NetPulse
 
         // ---------------- 预设 ----------------
 
-        public static readonly (string Name, string Hint)[] Presets =
+        public sealed class ProbePreset
         {
-            ("默认",   "网关 + 本地/公网 DNS + GitHub/Bilibili + 两家国内云"),
-            ("精简",   "只留 6 条：网关、两个 DNS、两个国内目标、GitHub"),
-            ("校园网", "加上学校站点，DNS 用校内解析"),
-            ("国际",   "Cloudflare / Google / GitHub / Google DNS"),
-        };
+            public string Name = "";
+            public bool Builtin;
+            public string Text = "";
+        }
 
-        public static string PresetText(int index) => index switch
+        private static string PresetsPath => Path.Combine(AppPaths.DataDir, "presets.ini");
+
+        /// <summary>内置两个 + 用户自建（存在 presets.ini）。</summary>
+        public static List<ProbePreset> AllPresets()
         {
-            1 => SimpleText,
-            2 => CampusText,
-            3 => IntlText,
-            _ => DefaultText
-        };
+            var list = new List<ProbePreset>
+            {
+                new ProbePreset { Name = "默认", Builtin = true, Text = DefaultText },
+                new ProbePreset { Name = "国际", Builtin = true, Text = IntlText },
+            };
+            list.AddRange(LoadUserPresets());
+            return list;
+        }
 
+        public static List<ProbePreset> LoadUserPresets()
+        {
+            var list = new List<ProbePreset>();
+            try
+            {
+                if (!File.Exists(PresetsPath)) return list;
+                ProbePreset cur = null;
+                foreach (var raw in File.ReadAllLines(PresetsPath))
+                {
+                    string line = raw.TrimEnd();
+                    if (line.StartsWith("@"))
+                    {
+                        cur = new ProbePreset { Name = line.Substring(1).Trim(), Builtin = false, Text = "" };
+                        list.Add(cur);
+                    }
+                    else if (cur != null)
+                    {
+                        cur.Text += line + "\n";
+                    }
+                }
+                list.RemoveAll(p => p.Name.Length == 0 || p.Text.Trim().Length == 0);
+            }
+            catch { }
+            return list;
+        }
+
+        public static void SaveUserPreset(string name, string text)
+        {
+            var list = LoadUserPresets();
+            var exist = list.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (exist != null) exist.Text = text;
+            else list.Add(new ProbePreset { Name = name, Builtin = false, Text = text });
+            WriteUser(list);
+        }
+
+        public static void DeleteUserPreset(string name)
+        {
+            var list = LoadUserPresets();
+            list.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            WriteUser(list);
+        }
+
+        private static void WriteUser(List<ProbePreset> list)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("# NetPulse 自定义预设：每段以 @名称 开头，下面是探针行");
+            foreach (var p in list)
+            {
+                sb.Append('@').AppendLine(p.Name);
+                sb.AppendLine(p.Text.TrimEnd());
+                sb.AppendLine();
+            }
+            File.WriteAllText(PresetsPath, sb.ToString(), new UTF8Encoding(false));
+        }
         public const string DefaultText =
 @"# NetPulse 探针列表（改完点“保存并重载”）
 # 格式：名称|类型|地址|端口|查询域名|归属

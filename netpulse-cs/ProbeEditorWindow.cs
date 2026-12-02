@@ -9,7 +9,7 @@ using System.Windows.Media.Effects;
 
 namespace NetPulse
 {
-    /// <summary>编辑探针列表：一个深色小窗，带四个预设。</summary>
+    /// <summary>编辑探针列表：一个深色小窗，带可增删的预设。</summary>
     internal sealed class ProbeEditorWindow : Window
     {
         private const string C_BG = "#0D1117";
@@ -25,6 +25,7 @@ namespace NetPulse
         private readonly TextBox _box;
         private readonly TextBlock _err;
         private readonly Action _onSaved;
+        private WrapPanel _presetRow;
 
         public ProbeEditorWindow(Action onSaved)
         {
@@ -84,42 +85,14 @@ namespace NetPulse
             head.MouseLeftButtonDown += (_, e) => { try { DragMove(); } catch { } };
             root.Children.Add(head);
 
-            var path = Label(ProbeConfig.PresetText(0).Length > 0 ? AppPaths.Probes : "", 9, C_DIM);
-            path.Text = "保存位置：" + AppPaths.Probes;
+            var path = Label("保存位置：" + AppPaths.Probes, 9, C_DIM);
             path.TextTrimming = TextTrimming.CharacterEllipsis;
             path.Margin = new Thickness(0, 0, 0, 8);
             root.Children.Add(path);
 
-            // ---- 预设 ----
-            var presetRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            for (int i = 0; i < ProbeConfig.Presets.Length; i++)
-            {
-                int idx = i;
-                var preset = ProbeConfig.Presets[i];
-                var b = new Border
-                {
-                    CornerRadius = new CornerRadius(7),
-                    Background = Brush("#14FFFFFF"),
-                    BorderBrush = Brush("#1FFFFFFF"),
-                    BorderThickness = new Thickness(1),
-                    Padding = new Thickness(9, 4, 9, 4),
-                    Margin = new Thickness(0, 0, 6, 4),
-                    Cursor = Cursors.Hand,
-                    ToolTip = preset.Hint
-                };
-                b.Child = Label(preset.Name, 10, "#C7D0DC");
-                b.MouseEnter += (_, __) => b.Background = Brush("#22FFFFFF");
-                b.MouseLeave += (_, __) => b.Background = Brush("#14FFFFFF");
-                b.MouseLeftButtonDown += (_, e) =>
-                {
-                    _box.Text = ProbeConfig.PresetText(idx);
-                    _err.Visibility = Visibility.Collapsed;
-                    e.Handled = true;
-                };
-                presetRow.Children.Add(b);
-            }
-            root.Children.Add(presetRow);
-
+            // ---- 预设（内置 2 个 + 用户自建，可增删）----
+            _presetRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            root.Children.Add(_presetRow);
             // ---- 编辑区 ----
             _box = new TextBox
             {
@@ -174,11 +147,100 @@ namespace NetPulse
 
             root.Children.Add(foot);
 
+            BuildPresetChips();
+
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape) { Close(); e.Handled = true; }
                 else if (e.Key == Key.S && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { Save(); e.Handled = true; }
             };
+        }
+
+        // ---------------- 预设 ----------------
+
+        private void BuildPresetChips()
+        {
+            _presetRow.Children.Clear();
+            foreach (var p in ProbeConfig.AllPresets())
+            {
+                var chip = new Border
+                {
+                    CornerRadius = new CornerRadius(7),
+                    Background = Brush("#14FFFFFF"),
+                    BorderBrush = Brush("#1FFFFFFF"),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(9, 4, 9, 4),
+                    Margin = new Thickness(0, 0, 6, 4),
+                    Cursor = Cursors.Hand,
+                    ToolTip = p.Builtin ? "内置预设" : "自定义预设"
+                };
+
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                row.Children.Add(Label(p.Name, 10, "#C7D0DC"));
+
+                if (!p.Builtin)
+                {
+                    var x = Label("✕", 8, "#7A8492");
+                    x.Margin = new Thickness(6, 0, 0, 0);
+                    x.Cursor = Cursors.Hand;
+                    x.ToolTip = "删除这个预设";
+                    string name = p.Name;
+                    x.MouseLeftButtonDown += (_, e) =>
+                    {
+                        ProbeConfig.DeleteUserPreset(name);
+                        BuildPresetChips();
+                        e.Handled = true;
+                    };
+                    row.Children.Add(x);
+                }
+
+                chip.Child = row;
+                chip.MouseEnter += (_, __) => chip.Background = Brush("#22FFFFFF");
+                chip.MouseLeave += (_, __) => chip.Background = Brush("#14FFFFFF");
+                string text = p.Text;
+                chip.MouseLeftButtonDown += (_, e) =>
+                {
+                    _box.Text = text;
+                    _err.Visibility = Visibility.Collapsed;
+                    e.Handled = true;
+                };
+                _presetRow.Children.Add(chip);
+            }
+
+            var add = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Background = Brush("#0FFFFFFF"),
+                BorderBrush = Brush("#33E9C46A"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 0, 6, 4),
+                Cursor = Cursors.Hand,
+                ToolTip = "把当前编辑框里的内容存成一个新预设"
+            };
+            add.Child = Label("+  存为预设", 10, C_GOLD);
+            add.MouseEnter += (_, __) => add.Background = Brush("#1AE9C46A");
+            add.MouseLeave += (_, __) => add.Background = Brush("#0FFFFFFF");
+            add.MouseLeftButtonDown += (_, e) => { e.Handled = true; AddPresetFlow(); };
+            _presetRow.Children.Add(add);
+        }
+
+        private void AddPresetFlow()
+        {
+            var w = new TextPromptWindow("预设名称", "") { Owner = this };
+            if (w.ShowDialog() != true) return;
+            string name = (w.Value ?? "").Trim();
+            if (name.Length == 0) return;
+
+            // 名字撞内置的就不让存，免得以后分不清
+            if (name == "默认" || name == "国际")
+            {
+                MessageBox.Show("「默认」和「国际」是内置预设，换个名字。", "NetPulse");
+                return;
+            }
+
+            ProbeConfig.SaveUserPreset(name, _box.Text);
+            BuildPresetChips();
         }
 
         private void Save()
@@ -279,4 +341,119 @@ namespace NetPulse
             VerticalAlignment = VerticalAlignment.Center
         };
     }
-}
+
+    /// <summary>一个极简的输入框（给"存为预设"起名用）。</summary>
+    internal sealed class TextPromptWindow : Window
+    {
+        private readonly TextBox _tb;
+        public string Value { get; private set; } = "";
+
+        public TextPromptWindow(string title, string initial)
+        {
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            SizeToContent = SizeToContent.Height;
+            Width = 300;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei");
+
+            var shell = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                BorderBrush = Brush("#2C3746"),
+                Background = Brush("#0D1117"),
+                Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 22, ShadowDepth = 0, Opacity = 0.6 }
+            };
+            Content = shell;
+
+            var root = new StackPanel { Margin = new Thickness(14, 12, 14, 12) };
+            shell.Child = root;
+
+            var t = Label(title, 11.5, "#E6EAF0");
+            t.FontWeight = FontWeights.SemiBold;
+            t.Margin = new Thickness(0, 0, 0, 8);
+            root.Children.Add(t);
+
+            _tb = new TextBox
+            {
+                Text = initial,
+                FontSize = 12,
+                Background = Brush("#121821"),
+                Foreground = Brush("#E6EAF0"),
+                CaretBrush = Brush("#E9C46A"),
+                BorderThickness = new Thickness(1),
+                BorderBrush = Brush("#2C3746"),
+                Padding = new Thickness(7, 5, 7, 5)
+            };
+            _tb.SelectAll();
+            root.Children.Add(_tb);
+
+            var foot = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var cancel = Pill("取消", "#C7D0DC", "#14FFFFFF");
+            cancel.Margin = new Thickness(0, 0, 8, 0);
+            cancel.MouseLeftButtonDown += (_, e) => { Close(); e.Handled = true; };
+            Grid.SetColumn(cancel, 1);
+            foot.Children.Add(cancel);
+
+            var ok = Pill("确定", "#16200F", "#6EE7A8");
+            ok.MouseLeftButtonDown += (_, e) => { Accept(); e.Handled = true; };
+            Grid.SetColumn(ok, 2);
+            foot.Children.Add(ok);
+
+            root.Children.Add(foot);
+
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter) { Accept(); e.Handled = true; }
+                else if (e.Key == Key.Escape) { Close(); e.Handled = true; }
+            };
+
+            Loaded += (_, __) => { _tb.Focus(); _tb.SelectAll(); };
+        }
+
+        private void Accept()
+        {
+            Value = _tb.Text ?? "";
+            DialogResult = true;
+            Close();
+        }
+
+        private static Border Pill(string text, string fg, string bg)
+        {
+            var b = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Background = Brush(bg),
+                Padding = new Thickness(13, 5, 13, 5),
+                Cursor = Cursors.Hand
+            };
+            b.Child = Label(text, 10.5, fg);
+            b.MouseEnter += (_, __) => b.Opacity = 0.85;
+            b.MouseLeave += (_, __) => b.Opacity = 1;
+            return b;
+        }
+
+        private static SolidColorBrush Brush(string hex)
+        {
+            var c = (Color)ColorConverter.ConvertFromString(hex);
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        private static TextBlock Label(string text, double size, string color) => new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            Foreground = Brush(color),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+    }}
