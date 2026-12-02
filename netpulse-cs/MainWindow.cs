@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
@@ -104,7 +105,8 @@ namespace NetPulse
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             ResizeMode = ResizeMode.NoResize;
-            ShowInTaskbar = true;
+            // 只在托盘里待着：不进任务栏，也不进 Alt+Tab
+            ShowInTaskbar = false;
             MinWidth = 344;
             Topmost = !noTopMost;
             UseLayoutRounding = true;
@@ -116,6 +118,7 @@ namespace NetPulse
             StyleTooltip();
             LoadSettings();
             BuildUi();
+            ApplyAppIcon();
 
             var wa = SystemParameters.WorkArea;
             if (double.IsNaN(Left)) Left = wa.Right - Width - 20;
@@ -154,6 +157,19 @@ namespace NetPulse
                 TrayDispose();
                 SaveSettings();
             };
+        }
+
+        /// <summary>窗口图标用 exe 内嵌的那枚，避免 Alt+Tab / 预览里出现空白图标。</summary>
+        private void ApplyAppIcon()
+        {
+            try
+            {
+                var ico = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
+                if (ico == null) return;
+                Icon = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty,
+                    System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+            }
+            catch { }
         }
 
         // ======================= 托盘 =======================

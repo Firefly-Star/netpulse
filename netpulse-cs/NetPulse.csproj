@@ -11,6 +11,8 @@
     <Nullable>disable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>NetPulse</AssemblyName>
+    <!-- exe / 快捷方式 / 托盘的默认图标 -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <RootNamespace>NetPulse</RootNamespace>
     <ApplicationManifest Condition="'$(Configuration)'=='Release'">app.manifest</ApplicationManifest>
     <ApplicationManifest Condition="'$(Configuration)'!='Release'">app.test.manifest</ApplicationManifest>
