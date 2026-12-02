@@ -881,6 +881,7 @@ namespace NetPulse
             AddMenuRow(panel, "窗口置顶", () => { Topmost = !Topmost; SaveSettings(); }, check: Topmost);
             AddMenuSeparator(panel);
             AddMenuRow(panel, "编辑探针目标…", OpenProbeEditor, accent: true);
+            AddMenuRow(panel, "打开位置设置", OpenLocationSettings);
             AddMenuRow(panel, "复制诊断", CopyDiag);
             AddMenuRow(panel, "重置统计", ResetStats);
             AddMenuRow(panel, "显示判定理由", ShowReasons);
@@ -955,6 +956,12 @@ namespace NetPulse
             var s = _last;
             string txt = s == null ? "还没采到样本" : string.Join("\n", s.HealthReasons.Select(r => "· " + r));
             MessageBox.Show(txt, "NetPulse 判定理由", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        private void OpenLocationSettings()
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:privacy-location") { UseShellExecute = true }); }
+            catch { }
         }
 
         private void OpenProbeEditor()
@@ -1169,6 +1176,13 @@ namespace NetPulse
             _moreBody.Children.Add(route);
 
             var w = s.Wifi;
+            if (w != null && !w.Connected && !string.IsNullOrEmpty(w.Reason))
+            {
+                string tip = w.Reason.Contains("位置") ? "（右键 → 打开位置设置）" : "";
+                var hint = Label("无线：" + w.Reason + tip, 9.5, C_DIM);
+                hint.Margin = new Thickness(0, 0, 0, 7);
+                _moreBody.Children.Add(hint);
+            }
             if (w != null && w.Connected && !string.IsNullOrEmpty(w.Ssid))
             {
                 var g = Row(0, 0, 0);
@@ -1449,6 +1463,29 @@ namespace NetPulse
         public void RenderToPng(string path) => SavePng(path);
 
         /// <summary>自检：把右键菜单渲染成 PNG（弹层不在窗口视觉树里，得单独排版渲染）。</summary>
+        /// <summary>只给截图用：塞一条假的无线信息，展开"出口与连接"后出一张图。</summary>
+        public void PreviewFakeWifi(string path)
+        {
+            _last = _engine.Capture();
+            _last.Wifi = new WifiInfo
+            {
+                Available = true,
+                Connected = true,
+                Ssid = "Campus-WLAN",
+                SignalPct = 78,
+                Rssi = -58,
+                Band = "5G",
+                RxMbps = 866,
+                TxMbps = 866
+            };
+            _cardMore = true;
+            SetExpanded(true, keepBottom: false);
+            Render(_last);
+            DrawChart(_last);
+            UpdateLayout();
+            SavePng(path);
+        }
+
         public void RenderMenuPng(string path)
         {
             var b = BuildMenuBorder();

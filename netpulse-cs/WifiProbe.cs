@@ -143,6 +143,20 @@ namespace NetPulse
                 return info;
             }
 
+            // Win11 把 WLAN 信息锁在位置权限后面；这时 netsh 只会吐一段英文说明
+            if (Regex.IsMatch(text, "location permission|位置权限|位置服务", RegexOptions.IgnoreCase))
+            {
+                info.Available = false;
+                info.Reason = "需要开启位置服务";
+                return info;
+            }
+            if (Regex.IsMatch(text, @"requires elevation|error 5", RegexOptions.IgnoreCase))
+            {
+                info.Available = false;
+                info.Reason = "需要管理员权限";
+                return info;
+            }
+
             if (!Regex.IsMatch(text, "SSID"))
             {
                 info.Available = true;
@@ -169,10 +183,10 @@ namespace NetPulse
             var mc = Regex.Match(text, @"(?m)^\s*(?:通道|信道|Channel)\s*[:：]\s*(\d+)");
             if (mc.Success) info.Channel = int.Parse(mc.Groups[1].Value);
 
-            var mrx = Regex.Match(text, @"(?m)^\s*接收速率[^\r\n:]*[:：]\s*([\d.]+)");
+            var mrx = Regex.Match(text, @"(?m)^\s*(?:接收速率|Receive rate)[^\r\n:]*[:：]\s*([\d.]+)");
             if (mrx.Success) info.RxMbps = double.Parse(mrx.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
 
-            var mtx = Regex.Match(text, @"(?m)^\s*传输速率[^\r\n:]*[:：]\s*([\d.]+)");
+            var mtx = Regex.Match(text, @"(?m)^\s*(?:传输速率|Transmit rate)[^\r\n:]*[:：]\s*([\d.]+)");
             if (mtx.Success) info.TxMbps = double.Parse(mtx.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
 
             string bandName = "";

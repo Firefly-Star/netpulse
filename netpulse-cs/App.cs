@@ -66,6 +66,12 @@ namespace NetPulse
                     Environment.Exit(0);
                 }
 
+                if (Array.Exists(args, a => a.Equals("--preview", StringComparison.OrdinalIgnoreCase)))
+                {
+                    L("preview mode");
+                    Environment.Exit(Preview.Run());
+                }
+
                 if (Array.Exists(args, a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
                 {
                     L("selftest mode");
