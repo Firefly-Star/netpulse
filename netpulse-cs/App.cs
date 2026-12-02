@@ -66,6 +66,11 @@ namespace NetPulse
                     Environment.Exit(0);
                 }
 
+                if (Array.Exists(args, a => a.Equals("--wifiparse", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Environment.Exit(WifiParseTest.Run());
+                }
+
                 if (Array.Exists(args, a => a.Equals("--preview", StringComparison.OrdinalIgnoreCase)))
                 {
                     L("preview mode");
@@ -79,6 +84,7 @@ namespace NetPulse
                     L("selftest done rc=" + rc);
                     Environment.Exit(rc);
                 }
+
 
                 L("normal mode");
                 var app = new App();
