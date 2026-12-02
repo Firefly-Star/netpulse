@@ -22,11 +22,9 @@ namespace NetPulse
                 Pump();
                 L("window shown");
 
-                var engine = new Engine();
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < 18; i++)
                 {
-                    var s = engine.Capture();
-                    win.ApplySample(s);
+                    win.CaptureForTest();
                     Pump();
                     System.Threading.Thread.Sleep(800);
                 }
@@ -38,9 +36,31 @@ namespace NetPulse
                 var outDir = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? ".", "selftest");
                 Directory.CreateDirectory(outDir);
                 win.RenderToPng(Path.Combine(outDir, "wpf-expanded.png"));
-                L($"saved {win.ActualWidth}x{win.ActualHeight}");
+                L($"saved expanded {win.ActualWidth}x{win.ActualHeight}");
 
-                engine.Dispose();
+                win.CollapseForTest();
+                Pump();
+                win.RenderToPng(Path.Combine(outDir, "wpf-collapsed.png"));
+                L($"saved collapsed {win.ActualWidth}x{win.ActualHeight}");
+
+                win.RenderMenuPng(Path.Combine(outDir, "menu.png"));
+                L("saved menu");
+
+                var ed = new ProbeEditorWindow(null);
+                ed.Show();
+                Pump();
+                var dpi = VisualTreeHelper.GetDpi(ed);
+                var rtb2 = new RenderTargetBitmap(
+                    (int)Math.Ceiling(ed.ActualWidth * dpi.DpiScaleX),
+                    (int)Math.Ceiling(ed.ActualHeight * dpi.DpiScaleY),
+                    dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+                rtb2.Render(ed);
+                var enc2 = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc2.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb2));
+                using (var fs = File.Create(Path.Combine(outDir, "editor.png"))) enc2.Save(fs);
+                ed.Close();
+                L($"saved editor {ed.ActualWidth}x{ed.ActualHeight}");
+
                 win.Close();
                 return 0;
             }

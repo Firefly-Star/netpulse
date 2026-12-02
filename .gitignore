@@ -1,4 +1,4 @@
-﻿# NetPulse 运行产物
+# NetPulse 运行产物
 selftest/*.log
 logs/
 *.log
@@ -13,3 +13,4 @@ _[a-z]*.ps1
 netpulse-cs/bin/
 netpulse-cs/obj/
 NetPulse.exe
+NetPulse.exe.old*
