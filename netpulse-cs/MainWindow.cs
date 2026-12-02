@@ -82,7 +82,7 @@ namespace NetPulse
         private TextBlock _axisTop, _axisMid, _axisZero, _rttAxis;
         private Border _speedCard;
         private StackPanel _qualityRows, _probeRows, _ifaceRows, _moreBody;
-        private TextBlock _moreArrow, _probeArrow, _ifaceArrow, _qualityArrow;
+        private Path _moreArrow, _probeArrow, _ifaceArrow, _qualityArrow;
         private TextBlock _diagHint, _miniFoot;
         private Grid _pills;
         private readonly Popup _menuPopup = new Popup
@@ -532,24 +532,17 @@ namespace NetPulse
             right.Children.Add(pill);
 
             // 展开箭头：画成 Path，比文字符号大一圈、也更好点
-            _chevron = new Path
-            {
-                Data = Geometry.Parse("M 1,2.5 L 6,7.5 L 11,2.5"),
-                Stroke = Brush("#93A0B1"),
-                StrokeThickness = 1.9,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            _chevron = Chevron(9.5, 6, 1.6, "#93A0B1");
+            _chevron.HorizontalAlignment = HorizontalAlignment.Center;
+            _chevron.Margin = new Thickness(0);
             var chevBtn = new Border
             {
-                Width = 28,
-                Height = 24,
+                Width = 24,
+                Height = 20,
                 CornerRadius = new CornerRadius(6),
                 Background = Brushes.Transparent,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4, 0, -5, 0),
+                Margin = new Thickness(4, 0, -4, 0),
                 Cursor = Cursors.Hand,
                 ToolTip = "展开 / 收起（也可以双击窗口）",
                 Child = _chevron
@@ -675,6 +668,21 @@ namespace NetPulse
         }
 
         // ---- 卡片骨架 ----
+
+        /// <summary>画一个 chevron（宽 w、高 h），比文字符号好缩放。</summary>
+        private static Path Chevron(double w, double h, double stroke, string color) => new Path
+        {
+            Data = Geometry.Parse($"M 0,0 L {w / 2:0.##},{h:0.##} L {w:0.##},0"),
+            Stroke = Brush(color),
+            StrokeThickness = stroke,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 2, 0),
+            RenderTransformOrigin = new Point(0.5, 0.5)
+        };
+
         private Border MakeCard(string title, out StackPanel body, TextBlock arrow)
         {
             var card = new Border
@@ -702,9 +710,8 @@ namespace NetPulse
                 titleTb.FontWeight = FontWeights.SemiBold;
                 left.Children.Add(titleTb);
                 head.Children.Add(left);
-                var arr = Label("▾", 9, C_DIM);
-                arr.HorizontalAlignment = HorizontalAlignment.Right;
-                head.Children.Add(arr);
+                // 内层折叠箭头：比顶部那个小 20%
+                head.Children.Add(Chevron(7.6, 4.8, 1.35, "#7D8A9C"));
                 sp.Children.Add(head);
             }
 
@@ -714,11 +721,11 @@ namespace NetPulse
             return card;
         }
 
-        private void BindCollapse(Border card, StackPanel body, TextBlock arrow, Func<bool> get, Action<bool> set)
+        private void BindCollapse(Border card, StackPanel body, Path arrow, Func<bool> get, Action<bool> set)
         {
             bool open = get();
             body.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            if (arrow != null) arrow.Text = open ? "▾" : "▸";
+            if (arrow != null) arrow.RenderTransform = new RotateTransform(open ? 0 : -90);
 
             if (card.Child is StackPanel sp && sp.Children[0] is Grid head)
             {
@@ -727,7 +734,7 @@ namespace NetPulse
                     bool now = !get();
                     set(now);
                     body.Visibility = now ? Visibility.Visible : Visibility.Collapsed;
-                    if (arrow != null) arrow.Text = now ? "▾" : "▸";
+                    if (arrow != null) arrow.RenderTransform = new RotateTransform(now ? 0 : -90);
                     if (now && _last != null) Render(_last);
                     ResizeKeepBottom();
                     SaveSettings();
@@ -742,7 +749,7 @@ namespace NetPulse
             var card = MakeCard("链路质量", out _qualityRows, null);
             var sp = (StackPanel)card.Child;
             var head = (Grid)sp.Children[0];
-            _qualityArrow = (TextBlock)((Grid)head).Children[1];
+            _qualityArrow = (Path)((Grid)head).Children[1];
             BindCollapse(card, _qualityRows, _qualityArrow, () => _cardQuality, v => _cardQuality = v);
             return card;
         }
@@ -752,7 +759,7 @@ namespace NetPulse
         {
             var card = MakeCard("探针分层", out _probeRows, null);
             var head = (Grid)((StackPanel)card.Child).Children[0];
-            _probeArrow = (TextBlock)head.Children[1];
+            _probeArrow = (Path)head.Children[1];
             BindCollapse(card, _probeRows, _probeArrow, () => _cardProbe, v => _cardProbe = v);
             return card;
         }
@@ -762,7 +769,7 @@ namespace NetPulse
         {
             var card = MakeCard("各网卡速率", out _ifaceRows, null);
             var head = (Grid)((StackPanel)card.Child).Children[0];
-            _ifaceArrow = (TextBlock)head.Children[1];
+            _ifaceArrow = (Path)head.Children[1];
             BindCollapse(card, _ifaceRows, _ifaceArrow, () => _cardIfaces, v => _cardIfaces = v);
             return card;
         }
@@ -772,7 +779,7 @@ namespace NetPulse
         {
             var card = MakeCard("出口与连接", out _moreBody, null);
             var head = (Grid)((StackPanel)card.Child).Children[0];
-            _moreArrow = (TextBlock)head.Children[1];
+            _moreArrow = (Path)head.Children[1];
             BindCollapse(card, _moreBody, _moreArrow, () => _cardMore, v => _cardMore = v);
             return card;
         }
@@ -1342,7 +1349,7 @@ namespace NetPulse
             SetCardVisibility(_moreBody, visible);
             _moreBody.Visibility = _cardMore ? Visibility.Visible : Visibility.Collapsed;
 
-            _chevron.Data = Geometry.Parse(on ? "M 1,7.5 L 6,2.5 L 11,7.5" : "M 1,2.5 L 6,7.5 L 11,2.5");
+            _chevron.RenderTransform = new RotateTransform(on ? 180 : 0);
             if (_pills != null) _pills.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (_miniFoot != null) _miniFoot.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
 
