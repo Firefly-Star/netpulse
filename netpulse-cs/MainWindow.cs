@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -68,8 +70,17 @@ namespace NetPulse
         private bool _flashOn;
         private bool _noTopMost;
         private readonly bool _selfTest;
+        private bool _isCapturing;
+        private int _lastProbeCount = -1, _lastIfaceCount = -1, _lastConnCount = -1;
+        private DispatcherTimer _flashTimer;
 
         private System.Windows.Forms.NotifyIcon _trayIcon;
+        private string _lastTrayHealth;
+        private readonly Dictionary<string, (System.Drawing.Icon Icon, IntPtr Handle)> _trayIconCache
+            = new Dictionary<string, (System.Drawing.Icon, IntPtr)>();
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr handle);
 
         // 分区折叠状态（持久化）
         private bool _cardQuality = true, _cardProbe = true, _cardIfaces = true, _cardMore;
@@ -179,11 +190,12 @@ namespace NetPulse
         {
             try
             {
+                var init = GetOrCreateTrayIcon("#6EE7A8");
                 _trayIcon = new System.Windows.Forms.NotifyIcon
                 {
                     Text = "NetPulse",
                     Visible = true,
-                    Icon = MakeTrayIcon("#6EE7A8")
+                    Icon = init
                 };
 
                 var menu = new System.Windows.Forms.ContextMenuStrip();
@@ -223,12 +235,24 @@ namespace NetPulse
                     _trayIcon.Dispose();
                     _trayIcon = null;
                 }
+                foreach (var kv in _trayIconCache)
+                {
+                    try { kv.Value.Icon?.Dispose(); } catch { }
+                    if (kv.Value.Handle != IntPtr.Zero)
+                    {
+                        try { DestroyIcon(kv.Value.Handle); } catch { }
+                    }
+                }
+                _trayIconCache.Clear();
             }
             catch { }
         }
 
-        private static System.Drawing.Icon MakeTrayIcon(string colorHex)
+        private System.Drawing.Icon GetOrCreateTrayIcon(string colorHex)
         {
+            if (_trayIconCache.TryGetValue(colorHex, out var cached))
+                return cached.Icon;
+
             var c = System.Drawing.ColorTranslator.FromHtml(colorHex);
             using (var bmp = new System.Drawing.Bitmap(32, 32))
             using (var g = System.Drawing.Graphics.FromImage(bmp))
@@ -237,17 +261,22 @@ namespace NetPulse
                 g.Clear(System.Drawing.Color.Transparent);
                 using (var pen = new System.Drawing.Pen(c, 3f)) g.DrawEllipse(pen, 5, 5, 22, 22);
                 using (var brush = new System.Drawing.SolidBrush(c)) g.FillEllipse(brush, 12, 12, 8, 8);
-                return System.Drawing.Icon.FromHandle(bmp.GetHicon());
+                IntPtr hIcon = bmp.GetHicon();
+                var ico = System.Drawing.Icon.FromHandle(hIcon);
+                _trayIconCache[colorHex] = (ico, hIcon);
+                return ico;
             }
         }
 
         private void UpdateTrayIcon(string health)
         {
             if (_trayIcon == null) return;
+            if (health == _lastTrayHealth) return;
+            _lastTrayHealth = health;
             try
             {
                 var pal = Palette.Get(health);
-                _trayIcon.Icon = MakeTrayIcon(pal.Text);
+                _trayIcon.Icon = GetOrCreateTrayIcon(pal.Text);
                 _trayIcon.Text = $"NetPulse · {pal.Label}";
             }
             catch { }
@@ -318,11 +347,16 @@ namespace NetPulse
 
         // ======================= 小工具 =======================
 
+        private static readonly Dictionary<string, SolidColorBrush> _brushCache
+            = new Dictionary<string, SolidColorBrush>(StringComparer.OrdinalIgnoreCase);
+
         private static SolidColorBrush Brush(string hex)
         {
+            if (_brushCache.TryGetValue(hex, out var cached)) return cached;
             var c = (Color)ColorConverter.ConvertFromString(hex);
             var b = new SolidColorBrush(c);
             b.Freeze();
+            _brushCache[hex] = b;
             return b;
         }
 
@@ -836,6 +870,12 @@ namespace NetPulse
                     sb.AppendLine($"  {p.Name,-8} {p.Type,-4} {(p.Pending ? "…" : p.Ok ? p.RttMs + "ms" : "超时"),-7} loss {p.LossPct:N0}%");
                 foreach (var i in s.ThroughputRows.Where(x => x.Status == "Up"))
                     sb.AppendLine($"  [{i.Category}] {i.Name} ↓{Engine.FmtRate(i.DownBps)} ↑{Engine.FmtRate(i.UpBps)} ×{i.Bindings}");
+                foreach (var c in s.Connections)
+                {
+                    string tag = c.IsProxy ? " [代理]" : c.ViaProxy ? $" (经:{c.ProxyPort})" : "";
+                    string rate = s.TrafficAvailable ? $" ↓{Engine.FmtRate(c.DownBps)} ↑{Engine.FmtRate(c.UpBps)}" : "";
+                    sb.AppendLine($"  [进程] {c.Name}{tag}{rate} ({c.Count}连)");
+                }
                 foreach (var r in s.HealthReasons) sb.AppendLine("  · " + r);
                 Clipboard.SetText(sb.ToString());
                 Flash("已复制诊断");
@@ -858,9 +898,13 @@ namespace NetPulse
         {
             _diagHint.Text = msg;
             _diagHint.Visibility = Visibility.Visible;
-            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-            t.Tick += (_, __) => { _diagHint.Visibility = Visibility.Collapsed; t.Stop(); };
-            t.Start();
+            if (_flashTimer == null)
+            {
+                _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                _flashTimer.Tick += (_, __) => { _diagHint.Visibility = Visibility.Collapsed; _flashTimer.Stop(); };
+            }
+            _flashTimer.Stop();
+            _flashTimer.Start();
         }
 
         // ======================= 自绘右键菜单 =======================
@@ -984,20 +1028,39 @@ namespace NetPulse
 
         // ======================= 渲染 =======================
 
-        private void OnTick(object sender, EventArgs e)
+        private async void OnTick(object sender, EventArgs e)
         {
-            if (_paused) return;
+            if (_paused || _isCapturing) return;
+            _isCapturing = true;
             try
             {
-                _last = _engine.Capture();
-                Render(_last);
-                DrawChart(_last);
-                if (_expanded) ResizeKeepBottom();
+                var sample = await Task.Run(() => _engine.Capture());
+                if (_paused) return;
+                _last = sample;
+                Render(sample);
+                DrawChart(sample);
+                if (_expanded)
+                {
+                    int pCount = sample.Probes.Count;
+                    int iCount = sample.ThroughputRows.Count(x => x.Status == "Up" && (x.Category == "wifi" || x.Category == "ethernet" || x.Category == "tunnel"));
+                    int cCount = Math.Min(5, sample.Connections?.Count ?? 0);
+                    if (pCount != _lastProbeCount || iCount != _lastIfaceCount || cCount != _lastConnCount)
+                    {
+                        _lastProbeCount = pCount;
+                        _lastIfaceCount = iCount;
+                        _lastConnCount = cCount;
+                        ResizeKeepBottom();
+                    }
+                }
             }
             catch
             {
                 _stateText.Text = "采集异常";
                 _stateText.Foreground = Brush("#FF6B5E");
+            }
+            finally
+            {
+                _isCapturing = false;
             }
         }
 
@@ -1026,9 +1089,9 @@ namespace NetPulse
                 _miniFoot.Foreground = Brush(s.Stats.LossPct >= 10 ? "#FF9D97" : C_MUTED);
             }
 
-            if (_expanded) RenderQuality(s);
-            if (_expanded) RenderProbes(s);
-            if (_expanded) RenderIfaces(s);
+            if (_expanded && _cardQuality) RenderQuality(s);
+            if (_expanded && _cardProbe) RenderProbes(s);
+            if (_expanded && _cardIfaces) RenderIfaces(s);
             if (_expanded && _cardMore) RenderMore(s);
         }
 
@@ -1196,15 +1259,36 @@ namespace NetPulse
             if (s.Connections != null && s.Connections.Count > 0)
             {
                 _moreBody.Children.Add(new Border { Height = 1, Background = Brush(C_DIV), Margin = new Thickness(0, 1, 0, 5) });
-                _moreBody.Children.Add(Label("连接数最多", 9, C_DIM));
-                foreach (var p in s.Connections.Take(3))
+                _moreBody.Children.Add(Label(s.TrafficAvailable ? "软件流量与连接" : "连接数最多", 9, C_DIM));
+                foreach (var p in s.Connections.Take(5))
                 {
-                    var g = Row(0, 40, 0);
-                    g.Margin = new Thickness(0, 2, 0, 0);
-                    Put(g, 0, Label(p.Name, 10, "#C7D0DC"));
-                    Put(g, 1, RightMono(p.Count.ToString(), 10, C_MUTED));
-                    Put(g, 2, RightMono(p.Peers.Length > 0 ? p.Peers[0] : "-", 9, C_DIM));
-                    _moreBody.Children.Add(g);
+                    string tag = p.IsProxy ? " [代理]" : p.ViaProxy ? $" (经:{p.ProxyPort})" : "";
+                    string nameText = p.Name + tag;
+                    string peers = p.Peers.Length > 0 ? string.Join(", ", p.Peers) : "-";
+                    if (s.TrafficAvailable)
+                    {
+                        var g = Row(0, 62, 62);
+                        g.Margin = new Thickness(0, 2, 0, 0);
+                        g.ToolTip = $"{nameText} · PID {p.Pid} · {p.Count} 个连接\n对端: {peers}";
+                        var nameLbl = Label(nameText, 9.5, p.IsProxy ? C_MUTED : "#C7D0DC");
+                        nameLbl.TextTrimming = TextTrimming.CharacterEllipsis;
+                        Put(g, 0, nameLbl);
+                        Put(g, 1, RightMono("↓" + Engine.FmtRate(p.DownBps), 9, p.IsProxy ? C_DIM : C_GOLD));
+                        Put(g, 2, RightMono("↑" + Engine.FmtRate(p.UpBps), 9, p.IsProxy ? C_DIM : "#B7C1CE"));
+                        _moreBody.Children.Add(g);
+                    }
+                    else
+                    {
+                        var g = Row(0, 40, 0);
+                        g.Margin = new Thickness(0, 2, 0, 0);
+                        g.ToolTip = $"{nameText} · PID {p.Pid}\n对端: {peers}";
+                        var nameLbl = Label(nameText, 10, p.IsProxy ? C_MUTED : "#C7D0DC");
+                        nameLbl.TextTrimming = TextTrimming.CharacterEllipsis;
+                        Put(g, 0, nameLbl);
+                        Put(g, 1, RightMono(p.Count.ToString(), 10, C_MUTED));
+                        Put(g, 2, RightMono(p.Peers.Length > 0 ? p.Peers[0] : "-", 9, C_DIM));
+                        _moreBody.Children.Add(g);
+                    }
                 }
             }
 

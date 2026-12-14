@@ -65,9 +65,11 @@ namespace NetPulse
 
     public sealed class ProcConn
     {
-        public int Pid, Count;
+        public int Pid, Count, ProxyPort;
         public string Name = "";
         public string[] Peers = Array.Empty<string>();
+        public double DownBps, UpBps;
+        public bool IsProxy, ViaProxy;
     }
 
     public sealed class ProxyInfo
@@ -109,6 +111,7 @@ namespace NetPulse
         public bool Elevated;
         public WifiInfo Wifi = new WifiInfo();
         public List<ProcConn> Connections = new List<ProcConn>();
+        public bool TrafficAvailable;
         public Dictionary<int, Native.IfErrorInfo> IfErrors = new Dictionary<int, Native.IfErrorInfo>();
     }
 
@@ -241,6 +244,7 @@ namespace NetPulse
         private static readonly int[] ProxyPorts = { 7890, 7891, 7897, 1080, 10808, 10809, 2080, 2081, 8889, 20171, 6152 };
 
         private readonly Prober _prober = new Prober(900, 1000);
+        private readonly TrafficTracker _traffic = new TrafficTracker();
         private readonly DateTime _startedAt = DateTime.Now;
 
         private readonly List<(string Key, string Name, string Kind, string Type, string Ip, int Port, string Spec)> _targets
@@ -277,14 +281,27 @@ namespace NetPulse
 
 
         private DateTime _elevAge = DateTime.MinValue;
+        private DateTime _connAge = DateTime.MinValue;
         private WifiInfo _wifi = new WifiInfo();
         private List<ProcConn> _conns = new List<ProcConn>();
+        private List<Native.TcpConn> _rawConns = new List<Native.TcpConn>();
+        private HashSet<int> _proxyPids = new HashSet<int>();
+        private HashSet<int> _activeProxyPorts = new HashSet<int>(ProxyPorts);
+        private readonly Dictionary<int, (string Name, DateTime At)> _procNameCache = new Dictionary<int, (string, DateTime)>();
+        private readonly Dictionary<int, (double Down, double Up, bool ViaProxy, int ProxyPort, DateTime At)> _recentRates
+            = new Dictionary<int, (double, double, bool, int, DateTime)>();
         private Dictionary<int, Native.IfErrorInfo> _ifErrors = new Dictionary<int, Native.IfErrorInfo>();
+
+        private static readonly Regex ProxyProcRx = new Regex(
+            @"FlClash|clash|mihomo|sing-box|v2ray|xray|nekoray|nekobox|hysteria|ss-local|shadowsocks|naive|tuic",
+            RegexOptions.IgnoreCase);
 
         public Engine()
         {
             _specs = ProbeConfig.Load();
             _prober.Start();
+            _traffic.SetProxyPorts(_activeProxyPorts);
+            _traffic.Start();
         }
 
         /// <summary>用户改完 probes.ini 后调用：立刻按新列表重建探针。</summary>
@@ -297,7 +314,11 @@ namespace NetPulse
             UpdateTargets(force: true);
         }
 
-        public void Dispose() => _prober.Dispose();
+        public void Dispose()
+        {
+            _prober.Dispose();
+            _traffic.Dispose();
+        }
 
         /// <summary>
         /// 归一化物理网卡标识。
@@ -525,29 +546,198 @@ namespace NetPulse
 
             try { _wifi = WifiProbe.Read(); } catch { }
             try { _ifErrors = Native.InterfaceErrors(); } catch { }
-
-            try
-            {
-                var conns = Native.EstablishedConnections();
-                var byPid = conns.GroupBy(c => c.Pid)
-                    .Select(g => new ProcConn
-                    {
-                        Pid = g.Key,
-                        Count = g.Count(),
-                        Name = SafeProcName(g.Key),
-                        Peers = g.Select(x => x.RemoteIp).Distinct().Take(3).ToArray()
-                    })
-                    .OrderByDescending(x => x.Count)
-                    .Take(6).ToList();
-                _conns = conns.Count > 0 ? byPid : new List<ProcConn>();
-            }
-            catch { _conns = new List<ProcConn>(); }
         }
 
-        private static string SafeProcName(int pid)
+        private void RefreshConnections(ProxyInfo proxy, double dt)
         {
-            try { return Process.GetProcessById(pid).ProcessName; }
-            catch { return $"pid {pid}"; }
+            var now = DateTime.Now;
+
+            // 动态收集代理端口（默认列表 + IE 系统代理端口 + 正在监听的代理端口）
+            var ports = new HashSet<int>(ProxyPorts);
+            ParseProxyPorts(proxy.IeServer, ports);
+            ParseProxyPorts(proxy.Effective, ports);
+            if (proxy.Listening != null)
+            {
+                foreach (var s in proxy.Listening)
+                    if (int.TryParse(s, out int lp) && lp > 0) ports.Add(lp);
+            }
+            _activeProxyPorts = ports;
+            _traffic.SetProxyPorts(ports);
+
+            // 每 2 秒刷新一次 TCP 连接表与监听 PID
+            if ((now - _connAge).TotalSeconds >= 2)
+            {
+                _connAge = now;
+                try
+                {
+                    _rawConns = Native.EstablishedConnections();
+                    var listeners = Native.ListeningTcpPorts();
+                    var pPids = new HashSet<int>();
+                    foreach (var l in listeners)
+                    {
+                        if (ports.Contains(l.Port)) pPids.Add(l.Pid);
+                    }
+                    foreach (var c in _rawConns)
+                    {
+                        if (pPids.Contains(c.Pid)) continue;
+                        string name = SafeProcName(c.Pid);
+                        if (ProxyProcRx.IsMatch(name)) pPids.Add(c.Pid);
+                    }
+                    _proxyPids = pPids;
+                }
+                catch { _rawConns = new List<Native.TcpConn>(); }
+            }
+
+            // 合并 ETW 实时字节速率（每秒）
+            if (_traffic.Available && dt > 0.15)
+            {
+                var deltas = _traffic.DrainDeltas();
+                foreach (var kv in deltas)
+                {
+                    int pid = kv.Key;
+                    var f = kv.Value;
+                    bool isProxy = _proxyPids.Contains(pid) || ProxyProcRx.IsMatch(SafeProcName(pid));
+                    if (isProxy) _proxyPids.Add(pid);
+
+                    double dn = isProxy ? f.DirectDown / dt : (f.DirectDown + f.ProxyDown) / dt;
+                    double up = isProxy ? f.DirectUp / dt : (f.DirectUp + f.ProxyUp) / dt;
+                    bool viaProxy = !isProxy && (f.ProxyDown > 0 || f.ProxyUp > 0);
+                    _recentRates[pid] = (dn, up, viaProxy, f.ProxyPort, now);
+                }
+
+                // 清理超过 3 秒无流量的进程速率，避免字典无限增长
+                var expired = new List<int>();
+                foreach (var kv in _recentRates)
+                    if ((now - kv.Value.At).TotalSeconds > 3) expired.Add(kv.Key);
+                foreach (int pid in expired) _recentRates.Remove(pid);
+            }
+
+            // 按 PID 聚合连接数与流量
+            var byPid = new Dictionary<int, ProcConn>();
+            foreach (var c in _rawConns)
+            {
+                bool isProxy = _proxyPids.Contains(c.Pid);
+                if (isProxy)
+                {
+                    // 代理内核：忽略本机软件连进来的回环 accept 连接，只看它真正往外的连接
+                    if (c.IsLoopback && ports.Contains(c.LocalPort)) continue;
+                }
+                else
+                {
+                    // 普通软件：保留外网连接 + 连向本机代理端口（如 127.0.0.1:7890）的连接；忽略无关本地 IPC
+                    bool toProxy = c.IsLoopback && ports.Contains(c.RemotePort);
+                    if (c.IsLoopback && !toProxy) continue;
+                }
+
+                if (!byPid.TryGetValue(c.Pid, out var pc))
+                {
+                    pc = new ProcConn
+                    {
+                        Pid = c.Pid,
+                        Name = SafeProcName(c.Pid),
+                        IsProxy = isProxy
+                    };
+                    byPid[c.Pid] = pc;
+                }
+                pc.Count++;
+                if (!isProxy && c.IsLoopback && ports.Contains(c.RemotePort))
+                {
+                    pc.ViaProxy = true;
+                    if (pc.ProxyPort == 0) pc.ProxyPort = c.RemotePort;
+                }
+            }
+
+            // 填充 Peers（只取代表性远端 IP）
+            foreach (var g in _rawConns.GroupBy(x => x.Pid))
+            {
+                if (!byPid.TryGetValue(g.Key, out var pc)) continue;
+                pc.Peers = g
+                    .Where(x => !(pc.IsProxy && x.IsLoopback && ports.Contains(x.LocalPort)))
+                    .Where(x => !(!pc.IsProxy && x.IsLoopback && !ports.Contains(x.RemotePort)))
+                    .Select(x => (!pc.IsProxy && x.IsLoopback && ports.Contains(x.RemotePort)) ? $"proxy:{x.RemotePort}" : x.RemoteIp)
+                    .Distinct()
+                    .Take(3)
+                    .ToArray();
+            }
+
+            // 把有实时 ETW 流量但连接刚好关闭的短连接进程也并进来
+            foreach (var kv in _recentRates)
+            {
+                int pid = kv.Key;
+                var r = kv.Value;
+                if (r.Down + r.Up < 1) continue;
+                if (!byPid.TryGetValue(pid, out var pc))
+                {
+                    bool isProxy = _proxyPids.Contains(pid) || ProxyProcRx.IsMatch(SafeProcName(pid));
+                    pc = new ProcConn
+                    {
+                        Pid = pid,
+                        Name = SafeProcName(pid),
+                        IsProxy = isProxy,
+                        Peers = r.ViaProxy && r.ProxyPort > 0 ? new[] { $"proxy:{r.ProxyPort}" } : Array.Empty<string>()
+                    };
+                    byPid[pid] = pc;
+                }
+                pc.DownBps = r.Down;
+                pc.UpBps = r.Up;
+                if (r.ViaProxy)
+                {
+                    pc.ViaProxy = true;
+                    if (pc.ProxyPort == 0) pc.ProxyPort = r.ProxyPort;
+                }
+            }
+
+            // 排序策略：优先展示真正发出流量的普通软件，代理内核排在后面，避免把真实软件挤出榜单
+            var apps = byPid.Values
+                .Where(x => !x.IsProxy)
+                .OrderByDescending(x => x.DownBps + x.UpBps)
+                .ThenByDescending(x => x.Count)
+                .Take(6)
+                .ToList();
+
+            var proxies = byPid.Values
+                .Where(x => x.IsProxy)
+                .OrderByDescending(x => x.DownBps + x.UpBps)
+                .ThenByDescending(x => x.Count)
+                .Take(2)
+                .ToList();
+
+            apps.AddRange(proxies);
+            _conns = apps;
+        }
+
+        private static void ParseProxyPorts(string text, HashSet<int> ports)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            foreach (Match m in Regex.Matches(text, @":(\d{2,5})\b"))
+            {
+                if (int.TryParse(m.Groups[1].Value, out int p) && p > 0 && p <= 65535)
+                    ports.Add(p);
+            }
+        }
+
+        private string SafeProcName(int pid)
+        {
+            var now = DateTime.Now;
+            if (_procNameCache.TryGetValue(pid, out var cached) && (now - cached.At).TotalSeconds < 30)
+                return cached.Name;
+
+            string name = $"pid {pid}";
+            try
+            {
+                using (var p = Process.GetProcessById(pid))
+                    name = p.ProcessName;
+            }
+            catch { }
+
+            if (_procNameCache.Count > 512)
+            {
+                var stale = _procNameCache.Where(kv => (now - kv.Value.At).TotalSeconds >= 30).Select(kv => kv.Key).ToList();
+                foreach (int k in stale) _procNameCache.Remove(k);
+                if (_procNameCache.Count > 512) _procNameCache.Clear();
+            }
+            _procNameCache[pid] = (name, now);
+            return name;
         }
 
         // ================= 采样 =================
@@ -566,6 +756,8 @@ namespace NetPulse
             double dt = _prevTs == 0 ? 0 : (double)(tsNow - _prevTs) / Stopwatch.Frequency;
             _prevTs = tsNow;
 
+            RefreshConnections(proxy, dt);
+
             // 先算出每个绑定层的速率
             var perBinding = new List<(InterfaceInfo Ifc, double Down, double Up)>();
             foreach (var i in ifs)
@@ -578,6 +770,12 @@ namespace NetPulse
                 }
                 _prevBytes[i.Name] = (i.BytesIn, i.BytesOut);
                 perBinding.Add((i, dn, up));
+            }
+            if (_prevBytes.Count > ifs.Count + 16)
+            {
+                var alive = new HashSet<string>(ifs.Select(x => x.Name));
+                foreach (var k in _prevBytes.Keys.Where(k => !alive.Contains(k)).ToList())
+                    _prevBytes.Remove(k);
             }
 
             // 再按物理网卡合并。
@@ -661,6 +859,7 @@ namespace NetPulse
                 {
                     _isDown = true;
                     _outages.Add((now.AddSeconds(-1), null, 0));
+                    if (_outages.Count > 1000) _outages.RemoveAt(0);
                 }
                 else if (_dropStreak > 2 && _outages.Count > 0)
                 {
@@ -851,6 +1050,7 @@ namespace NetPulse
                 Elevated = WifiProbe.IsElevated,
                 Wifi = _wifi,
                 Connections = _conns,
+                TrafficAvailable = _traffic.Available,
                 IfErrors = _ifErrors,
                 Stats = new Stats
                 {

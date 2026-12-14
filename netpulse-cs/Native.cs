@@ -255,10 +255,22 @@ namespace NetPulse
         }
 
         // ---------- 连接归属 ----------
+        private const int AF_INET6 = 23;
+        private const int MIB_TCP_STATE_LISTEN = 2;
+
         [StructLayout(LayoutKind.Sequential)]
         private struct MIB_TCPROW_OWNER_PID
         {
             public uint state, localAddr, localPort, remoteAddr, remotePort, owningPid;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MIB_TCP6ROW_OWNER_PID
+        {
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] localAddr;
+            public uint localScopeId, localPort;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] remoteAddr;
+            public uint remoteScopeId, remotePort, state, owningPid;
         }
 
         private const int TCP_TABLE_OWNER_PID_ALL = 5;
@@ -266,39 +278,138 @@ namespace NetPulse
 
         public sealed class TcpConn
         {
+            public string LocalIp;
+            public int LocalPort;
             public string RemoteIp;
             public int RemotePort;
             public int Pid;
+            public bool IsLoopback;
+        }
+
+        public sealed class TcpListenerPid
+        {
+            public int Port;
+            public int Pid;
+            public bool IsLoopback;
+        }
+
+        private static int PortFromNetOrder(uint p) => (int)(((p & 0xFF) << 8) | ((p >> 8) & 0xFF));
+
+        private static bool IsLoopbackBytesV4(uint addr) => (addr & 0xFF) == 127;
+
+        private static bool IsLoopbackV6(byte[] addr)
+        {
+            if (addr == null || addr.Length != 16) return false;
+            var ip = new IPAddress(addr);
+            if (IPAddress.IsLoopback(ip)) return true;
+            // ::ffff:127.x.x.x
+            for (int i = 0; i < 10; i++) if (addr[i] != 0) return false;
+            return addr[10] == 0xFF && addr[11] == 0xFF && addr[12] == 127;
         }
 
         public static List<TcpConn> EstablishedConnections()
         {
             var res = new List<TcpConn>();
+            ReadTcpTable4(res, null, wantEstab: true);
+            ReadTcpTable6(res, null, wantEstab: true);
+            return res;
+        }
+
+        public static List<TcpListenerPid> ListeningTcpPorts()
+        {
+            var res = new List<TcpListenerPid>();
+            ReadTcpTable4(null, res, wantEstab: false);
+            ReadTcpTable6(null, res, wantEstab: false);
+            return res;
+        }
+
+        private static void ReadTcpTable4(List<TcpConn> conns, List<TcpListenerPid> listeners, bool wantEstab)
+        {
             int size = 0;
             int rc = GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
-            if (rc != ERROR_INSUFFICIENT_BUFFER && rc != 0) return res;
+            if (rc != ERROR_INSUFFICIENT_BUFFER && rc != 0) return;
             IntPtr buf = Marshal.AllocHGlobal(size);
             try
             {
-                if (GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) != 0) return res;
+                if (GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) != 0) return;
                 int n = Marshal.ReadInt32(buf);
                 int rowSize = Marshal.SizeOf(typeof(MIB_TCPROW_OWNER_PID));
                 for (int i = 0; i < n; i++)
                 {
                     IntPtr p = new IntPtr(buf.ToInt64() + 4 + i * rowSize);
                     var r = (MIB_TCPROW_OWNER_PID)Marshal.PtrToStructure(p, typeof(MIB_TCPROW_OWNER_PID));
-                    if (r.state != MIB_TCP_STATE_ESTAB) continue;
                     if (r.owningPid == 0) continue;
-                    res.Add(new TcpConn
+
+                    if (wantEstab && r.state == MIB_TCP_STATE_ESTAB && conns != null)
                     {
-                        RemoteIp = new IPAddress(BitConverter.GetBytes(r.remoteAddr)).ToString(),
-                        RemotePort = (int)(((r.remotePort & 0xFF) << 8) | ((r.remotePort >> 8) & 0xFF)),
-                        Pid = (int)r.owningPid
-                    });
+                        conns.Add(new TcpConn
+                        {
+                            LocalIp = new IPAddress(BitConverter.GetBytes(r.localAddr)).ToString(),
+                            LocalPort = PortFromNetOrder(r.localPort),
+                            RemoteIp = new IPAddress(BitConverter.GetBytes(r.remoteAddr)).ToString(),
+                            RemotePort = PortFromNetOrder(r.remotePort),
+                            Pid = (int)r.owningPid,
+                            IsLoopback = IsLoopbackBytesV4(r.localAddr) || IsLoopbackBytesV4(r.remoteAddr)
+                        });
+                    }
+                    else if (!wantEstab && r.state == MIB_TCP_STATE_LISTEN && listeners != null)
+                    {
+                        listeners.Add(new TcpListenerPid
+                        {
+                            Port = PortFromNetOrder(r.localPort),
+                            Pid = (int)r.owningPid,
+                            IsLoopback = IsLoopbackBytesV4(r.localAddr) || r.localAddr == 0
+                        });
+                    }
                 }
             }
+            catch { }
             finally { Marshal.FreeHGlobal(buf); }
-            return res;
+        }
+
+        private static void ReadTcpTable6(List<TcpConn> conns, List<TcpListenerPid> listeners, bool wantEstab)
+        {
+            int size = 0;
+            int rc = GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET6, TCP_TABLE_OWNER_PID_ALL, 0);
+            if (rc != ERROR_INSUFFICIENT_BUFFER && rc != 0) return;
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (GetExtendedTcpTable(buf, ref size, false, AF_INET6, TCP_TABLE_OWNER_PID_ALL, 0) != 0) return;
+                int n = Marshal.ReadInt32(buf);
+                int rowSize = Marshal.SizeOf(typeof(MIB_TCP6ROW_OWNER_PID));
+                for (int i = 0; i < n; i++)
+                {
+                    IntPtr p = new IntPtr(buf.ToInt64() + 4 + i * rowSize);
+                    var r = (MIB_TCP6ROW_OWNER_PID)Marshal.PtrToStructure(p, typeof(MIB_TCP6ROW_OWNER_PID));
+                    if (r.owningPid == 0) continue;
+
+                    if (wantEstab && r.state == MIB_TCP_STATE_ESTAB && conns != null)
+                    {
+                        conns.Add(new TcpConn
+                        {
+                            LocalIp = new IPAddress(r.localAddr).ToString(),
+                            LocalPort = PortFromNetOrder(r.localPort),
+                            RemoteIp = new IPAddress(r.remoteAddr).ToString(),
+                            RemotePort = PortFromNetOrder(r.remotePort),
+                            Pid = (int)r.owningPid,
+                            IsLoopback = IsLoopbackV6(r.localAddr) || IsLoopbackV6(r.remoteAddr)
+                        });
+                    }
+                    else if (!wantEstab && r.state == MIB_TCP_STATE_LISTEN && listeners != null)
+                    {
+                        bool any6 = r.localAddr.All(b => b == 0);
+                        listeners.Add(new TcpListenerPid
+                        {
+                            Port = PortFromNetOrder(r.localPort),
+                            Pid = (int)r.owningPid,
+                            IsLoopback = any6 || IsLoopbackV6(r.localAddr)
+                        });
+                    }
+                }
+            }
+            catch { }
+            finally { Marshal.FreeHGlobal(buf); }
         }
 
         // ---------- 每网卡错误计数 ----------
